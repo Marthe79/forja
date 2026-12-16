@@ -606,7 +606,7 @@ const S=Object.assign({
 },load()||{});
 let view=S.active?'session':'train';
 let summaryId=null;
-function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}}
+function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}native({rest:S.active&&S.active.rest?S.active.rest.end:0})}
 function applyTheme(){if(S.settings.theme)document.documentElement.setAttribute('data-theme',S.settings.theme);else document.documentElement.removeAttribute('data-theme')}
 applyTheme();
 
@@ -624,8 +624,8 @@ function eqLabel(ex){return ex.eq.map(r=>r.split('|').map(e=>EQUIP.find(q=>q.id=
 function toast(msg){const t=document.createElement('div');t.className='toast';t.textContent=msg;document.body.appendChild(t);setTimeout(()=>t.remove(),2200)}
 let actx=null;
 function beep(){try{actx=actx||new (window.AudioContext||window.webkitAudioContext)();[0,.22,.44].forEach((d,i)=>{const o=actx.createOscillator(),g=actx.createGain();o.frequency.value=i==2?1180:880;o.connect(g);g.connect(actx.destination);const t=actx.currentTime+d;g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(.3,t+.02);g.gain.exponentialRampToValueAtTime(.0001,t+.18);o.start(t);o.stop(t+.2)})}catch(e){}if(navigator.vibrate)navigator.vibrate([200,100,200]);native({haptic:true})}
-/* Puente con la app nativa de iPhone (no hace nada en la web) */
-function native(msg){try{window.webkit?.messageHandlers?.forja?.postMessage(msg)}catch(e){}}
+/* Puente con la app nativa de iPhone/Android (no hace nada en la web) */
+function native(msg){try{window.webkit?.messageHandlers?.forja?.postMessage(msg)}catch(e){}try{window.ForjaNative&&window.ForjaNative(msg)}catch(e){}}
 function unlockAudio(){try{actx=actx||new (window.AudioContext||window.webkitAudioContext)();if(actx.state==='suspended')actx.resume()}catch(e){}}
 let wake=null;
 async function keepAwake(on){native({awake:!!on});try{if(on&&!wake&&navigator.wakeLock){wake=await navigator.wakeLock.request('screen');wake.addEventListener('release',()=>wake=null)}else if(!on&&wake){wake.release();wake=null}}catch(e){}}
@@ -649,6 +649,14 @@ function lastPerf(exId){for(let i=S.history.length-1;i>=0;i--){const e=S.history
 
 /* ---------- Modal / hoja ---------- */
 function closeLayer(){$('#layer').innerHTML=''}
+function reportBox(userId,sharedId){
+  $('#layer').innerHTML=`<div class="overlay dialog" data-a="close-layer"><div class="box stack" role="dialog" aria-modal="true" aria-label="Denunciar">
+    <h2>Denunciar</h2><p class="muted" style="margin:0">Cuéntanos qué ha pasado. Lo revisaremos y, si hace falta, bloquearemos la cuenta.</p>
+    <textarea id="repTxt" maxlength="500" rows="4" style="width:100%" aria-label="Qué ha pasado"></textarea>
+    <div class="actions" style="margin-top:6px"><button class="btn ghost" data-a="close-layer">Cancelar</button><button class="btn danger" id="repOk">Enviar denuncia</button></div></div></div>`;
+  $('#repOk').onclick=async()=>{const t=($('#repTxt').value||'').trim();if(!t)return toast('Cuéntanos qué ha pasado.');
+    try{const {error}=await sb.rpc('denunciar_usuario',{p_user:userId,p_reason:t,p_shared:sharedId||null});if(error)throw error;closeLayer();toast('Gracias. Hemos recibido tu denuncia.')}catch(x){toast(errMsg(x))}};
+}
 function confirmBox(title,text,okLabel,onOk,danger=true){
   $('#layer').innerHTML=`<div class="overlay dialog" data-a="close-layer"><div class="box stack" role="dialog" aria-modal="true" aria-label="${esc(title)}">
     <h2>${esc(title)}</h2><p class="muted" style="margin:0">${esc(text)}</p>
@@ -673,11 +681,15 @@ function render(){
     const live=S.active?`<div class="live"><div class="row"><span class="dot"></span><div><b>Entreno en curso</b><div style="font-size:13px;opacity:.75"><span data-elapsed></span> · ${esc(S.active.name)}</div></div></div><button data-a="resume">Continuar</button></div>`:'';
     body=live+(({train:vTrain,programs:vPrograms,stats:vStats,tools:vTools,friends:vFriends,friend:vFriend,me:vMe,admin:vAdmin,dayedit:vDayEdit})[view]||vTrain)();
   }
-  app.innerHTML=top+body+restBar();
+  app.innerHTML=top+guestNotice()+body+restBar();
   renderTabs();
   tick();
 }
 function isDark(){return S.settings.theme?S.settings.theme==='dark':matchMedia('(prefers-color-scheme: dark)').matches}
+function guestNotice(){
+  let off=false;try{off=localStorage.getItem('forja.guestnotice')==='1'}catch(e){}
+  if(A.user||off||!S.history.length||!['train','stats','programs'].includes(view))return '';
+  return `<div class="notice" style="margin-bottom:12px">Tus entrenos solo están en este móvil. Si lo pierdes o desinstalas la app, se pierden. <button class="linkbtn" style="padding:0" data-a="guest-signup">Crea una cuenta</button> para guardarlos y verlos en cualquier dispositivo. <button class="linkbtn" style="padding:0;margin-left:6px;opacity:.7" data-a="guest-notice-off">Entendido</button></div>`}
 function renderTabs(){
   const cur=view==='session'||view==='summary'?'train':view==='friend'?'friends':view==='admin'?'me':view==='dayedit'?'programs':view;
   const nb=socialBadge();
@@ -1034,9 +1046,9 @@ const sb=(window.supabase&&FORJA_CONFIG.url&&FORJA_CONFIG.key)?window.supabase.c
 // El proyecto lo comparten varias apps: cada una da de alta a sus usuarios por separado.
 const APP_ID='forja';
 const otp=email=>sb.auth.signInWithOtp({email,options:{shouldCreateUser:true,data:{app:APP_ID}}});
-const A={status:'loading',user:null,profile:null,mode:'login',email:'',offline:false,needPass:false,resendAt:0,other:false,joinedFrom:''};
-const F={friends:[],inbox:[],results:null,q:'',friend:null};
-const ADM={stats:null,users:null,q:''};
+const A={guest:false,status:'loading',user:null,profile:null,mode:'login',email:'',offline:false,needPass:false,resendAt:0,other:false,joinedFrom:''};
+const F={friends:[],inbox:[],blocks:[],results:null,q:'',friend:null};
+const ADM={stats:null,users:null,q:'',reports:[]};
 const SEX={hombre:'Hombre',mujer:'Mujer',otro:'Otro',prefiero_no_decir:'Prefiero no decirlo'};
 const onboarded=p=>!!(p&&p.full_name&&p.nickname&&p.age&&p.sex&&p.city&&p.gym_days!=null&&p.activity&&p.level&&p.goal);
 const isAdmin=()=>A.profile?.role==='admin'&&!A.profile?.blocked;
@@ -1069,6 +1081,7 @@ function useUser(uid){
 
 /* Sesión */
 async function authInit(){
+  try{A.guest=localStorage.getItem('forja.guest')==='1'}catch(e){}
   if(!sb){A.status='ready';render();return}
   render();
   let session=null;try{session=(await sb.auth.getSession()).data.session}catch(e){}
@@ -1081,7 +1094,8 @@ async function authInit(){
   document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&canSync()){syncAll();refreshSocial()}});
 }
 async function onSession(session){
-  if(!session){A.user=null;A.profile=null;A.status='ready';A.needPass=false;useUser(null);F.friends=[];F.inbox=[];render();return}
+  if(!session){A.user=null;A.status='ready';A.needPass=false;useUser(null);A.profile=A.guest?(S.profile||{}):null;F.friends=[];F.inbox=[];F.blocks=[];render();return}
+  A.guest=false;try{localStorage.removeItem('forja.guest')}catch(e){}
   A.user=session.user;useUser(A.user.id);
   try{A.needPass=localStorage.getItem('forja.needpass')===A.user.id}catch(e){}
   A.profile=S.profile||null;A.status='ready';render();
@@ -1099,13 +1113,17 @@ async function loadProfile(){
     if(data){A.profile=data;S.profile=data;save();sb.from('profiles').update({last_seen:new Date().toISOString()}).eq('id',A.user.id).then(()=>{},()=>{})}
   }catch(e){A.offline=true}
 }
+async function deleteAccount(){
+  try{const {error}=await sb.rpc('eliminar_mi_cuenta',{p_app:APP_ID});if(error)throw error}catch(e){return toast(errMsg(e))}
+  try{await sb.auth.signOut()}catch(e){}try{localStorage.removeItem('forja.needpass')}catch(e){}
+  onSession(null);toast('Tu cuenta se ha eliminado.')}
 async function logout(){try{await sb.auth.signOut()}catch(e){}try{localStorage.removeItem('forja.needpass')}catch(e){}onSession(null)}
 
 /* Puerta de entrada: devuelve la pantalla que toca o null si puede usar la app */
 function authGate(){
   if(!sb)return vNoServer();
   if(A.status==='loading')return `<div class="auth"><div class="brand">${I.logo}Forja</div><p class="muted">Cargando…</p></div>`;
-  if(!A.user)return vAuth();
+  if(!A.user)return A.guest?null:vAuth();
   if(A.needPass)return vSetPassword();
   if(!A.profile)return A.offline?vOffline():`<div class="auth"><div class="brand">${I.logo}Forja</div><p class="muted">Cargando tu perfil…</p></div>`;
   if(A.profile.blocked)return vBlocked();
@@ -1137,7 +1155,10 @@ function vAuth(){
       <div class="field"><label for="lgPass">Contraseña</label><input id="lgPass" name="password" type="password" autocomplete="current-password" required></div>
       <p class="err"></p><button class="btn primary block">Entrar</button></form>
     <div class="card stack" style="gap:6px"><b>¿Es tu primera vez o no recuerdas la contraseña?</b>
-      <button class="btn ghost block" data-a="auth-mode" data-v="code-email">Crear cuenta o he olvidado mi contraseña</button></div></div>`;
+      <button class="btn ghost block" data-a="auth-mode" data-v="code-email">Crear cuenta o he olvidado mi contraseña</button></div>
+    <div class="card stack" style="gap:6px"><b>¿Prefieres probar sin registrarte?</b><span class="muted" style="font-size:13px">Puedes entrenar sin cuenta. Tus entrenos se guardan solo en este móvil.</span>
+      <button class="btn ghost block" data-a="guest-start">Usar sin cuenta</button></div>
+    <p class="muted" style="text-align:center;font-size:13px;margin:0"><a href="https://marthe-apps-legal.pages.dev/forja/" target="_blank" rel="noopener">Política de privacidad</a></p></div>`;
 }
 function vSetPassword(){return `<div class="auth">${authHead('Elige tu contraseña','Usa al menos 8 caracteres. La necesitarás para entrar la próxima vez.'+(A.other?' También la usarás en la otra app en la que tienes cuenta.':''))}
   <form data-form="set-password" class="stack" novalidate>
@@ -1188,24 +1209,26 @@ async function deleteWorkout(id){if(!sb||!A.user)return;S.deleted.push(id);save(
 const socialBadge=()=>F.friends.filter(f=>f.status==='pending'&&f.incoming).length+F.inbox.filter(x=>!x.seen).length;
 async function refreshSocial(){
   if(!canSync())return;
-  try{const [fr,ib]=await Promise.all([sb.rpc('my_friends'),sb.rpc('my_inbox')]);
-    if(!fr.error)F.friends=fr.data||[];if(!ib.error)F.inbox=ib.data||[];
+  try{const [fr,ib,bl]=await Promise.all([sb.rpc('my_friends'),sb.rpc('my_inbox'),sb.rpc('my_blocks')]);
+    if(!fr.error)F.friends=fr.data||[];if(!ib.error)F.inbox=ib.data||[];if(!bl.error)F.blocks=bl.data||[];
     renderTabs();if(view==='friends')softRender();
   }catch(e){}
 }
 function friendRow(f,extra){return `<div class="item"><span class="avatar alt">${esc((f.nickname||'?').slice(0,2))}</span><div class="grow"><div class="name">${esc(f.nickname||'Sin nick')} ${f.is_admin?'<span class="pill">Admin de Forja</span>':''}</div><div class="muted" style="font-size:13px">${esc(f.city||'')}</div></div>${extra}</div>`}
 function vFriends(){
+  if(!A.user)return `<div class="stack"><h1>Amigos</h1><section class="card stack"><h3>Necesitas una cuenta</h3><p class="muted" style="margin:0">Con una cuenta puedes añadir amigos, ver su progreso y enviarles entrenos. También guardas tus entrenos en la nube y los ves en cualquier dispositivo.</p><button class="btn primary block" data-a="guest-signup">Crear cuenta o entrar</button></section></div>`;
   const acc=F.friends.filter(f=>f.status==='accepted'),inc=F.friends.filter(f=>f.status==='pending'&&f.incoming),out=F.friends.filter(f=>f.status==='pending'&&!f.incoming);
   const rel=new Map(F.friends.map(f=>[f.id,f]));
   const results=F.results===null?'':F.results.length?`<div class="list">${F.results.map(r=>{const f=rel.get(r.id);const act=!f?`<button class="btn primary sm" data-a="fr-add" data-v="${r.id}">Añadir</button>`:f.status==='accepted'?`<span class="pill okp">Amigos</span>`:f.incoming?`<button class="btn primary sm" data-a="fr-accept" data-v="${r.id}">Aceptar</button>`:`<span class="pill">Enviada</span>`;return friendRow(r,act)}).join('')}</div>`:`<p class="muted" style="margin:0">No hemos encontrado a nadie con “${esc(F.q)}”. Solo aparecen quienes han aceptado que les encuentren.</p>`;
   return `<div class="stack"><div><h1>Amigos</h1><p class="muted" style="margin:6px 0 0">Busca a otros usuarios por su nick o su ciudad, mira su progreso y envíales entrenos.</p></div>
   ${A.profile.discoverable?'':`<div class="notice">Ahora mismo nadie puede encontrarte en la búsqueda. <button class="linkbtn" style="padding:0" data-a="tab" data-v="me">Actívalo en tu perfil</button>.</div>`}
-  ${F.inbox.length?`<section class="stack" style="gap:8px"><h3>Entrenos recibidos</h3><div class="list">${F.inbox.map(x=>`<div class="item"><div class="grow"><div class="name">${esc(x.name)} ${x.seen?'':'<span class="pill">Nuevo</span>'}</div><div class="muted" style="font-size:13px">De ${esc(x.from_nick||'un amigo')} · ${(x.items||[]).length} ejercicios · ${fmtDate(x.created_at)}</div>${x.message?`<div style="font-size:14px;margin-top:4px">“${esc(x.message)}”</div>`:''}</div><button class="btn primary sm" data-a="inbox-start" data-v="${x.id}">Empezar</button><button class="mini" data-a="inbox-del" data-v="${x.id}" aria-label="Borrar">${I.x}</button></div>`).join('')}</div></section>`:''}
-  ${inc.length?`<section class="stack" style="gap:8px"><h3>Solicitudes de amistad</h3><div class="list">${inc.map(f=>friendRow(f,`<button class="btn primary sm" data-a="fr-accept" data-v="${f.id}">Aceptar</button><button class="mini" data-a="fr-del" data-v="${f.id}" aria-label="Rechazar">${I.x}</button>`)).join('')}</div></section>`:''}
+  ${F.inbox.length?`<section class="stack" style="gap:8px"><h3>Entrenos recibidos</h3><div class="list">${F.inbox.map(x=>`<div class="item"><div class="grow"><div class="name">${esc(x.name)} ${x.seen?'':'<span class="pill">Nuevo</span>'}</div><div class="muted" style="font-size:13px">De ${esc(x.from_nick||'un amigo')} · ${(x.items||[]).length} ejercicios · ${fmtDate(x.created_at)}</div>${x.message?`<div style="font-size:14px;margin-top:4px">“${esc(x.message)}”</div>`:''}<button class="linkbtn" style="font-size:12px;padding:4px 0" data-a="inbox-report" data-v="${x.id}">Denunciar</button></div><button class="btn primary sm" data-a="inbox-start" data-v="${x.id}">Empezar</button><button class="mini" data-a="inbox-del" data-v="${x.id}" aria-label="Borrar">${I.x}</button></div>`).join('')}</div></section>`:''}
+  ${inc.length?`<section class="stack" style="gap:8px"><h3>Solicitudes de amistad</h3><div class="list">${inc.map(f=>friendRow(f,`<button class="btn primary sm" data-a="fr-accept" data-v="${f.id}">Aceptar</button><button class="mini" data-a="fr-del" data-v="${f.id}" aria-label="Rechazar">${I.x}</button><button class="btn ghost sm" data-a="fr-block" data-v="${f.id}">Bloquear</button>`)).join('')}</div></section>`:''}
   <section class="stack" style="gap:8px"><h3>Buscar usuarios</h3>
     <form data-form="search" class="row"><input class="search" name="q" id="frQ" placeholder="Nick o ciudad" autocomplete="off" autocapitalize="none" value="${esc(F.q)}"><button class="btn primary" aria-label="Buscar" style="padding:0 14px;height:44px">${I.search.replace('<svg','<svg style="width:20px;height:20px"')}</button></form>${results}</section>
   <section class="stack" style="gap:8px"><h3>Mis amigos</h3>${acc.length?`<div class="list">${acc.map(f=>friendRow(f,`<button class="btn ghost sm" data-a="fr-open" data-v="${f.id}">Ver progreso</button>`)).join('')}</div>`:`<div class="empty"><p style="margin:0">Todavía no tienes amigos en Forja. Búscalos por su nick o invítalos a instalar la app.</p></div>`}</section>
   ${out.length?`<section class="stack" style="gap:8px"><h3>Solicitudes enviadas</h3><div class="list">${out.map(f=>friendRow(f,`<button class="btn ghost sm" data-a="fr-del" data-v="${f.id}">Cancelar</button>`)).join('')}</div></section>`:''}
+  ${F.blocks.length?`<section class="stack" style="gap:8px"><h3>Usuarios bloqueados</h3><div class="list">${F.blocks.map(b=>`<div class="item"><div class="grow"><div class="name">${esc(b.nickname||'Sin nick')}</div></div><button class="btn ghost sm" data-a="fr-unblock" data-v="${b.id}">Desbloquear</button></div>`).join('')}</div></section>`:''}
   <button class="btn ghost block" data-a="invite">${I.send} Invitar a alguien a Forja</button></div>`;
 }
 function vFriend(){
@@ -1220,6 +1243,7 @@ function vFriend(){
   <div class="kpi"><div class="v">${last7}</div><div class="l">Últimos 7 días</div></div><div class="kpi"><div class="v">${vol>=1e4?(vol/1000).toLocaleString('es-ES',{maximumFractionDigits:1})+'<small>t</small>':fmtNum(vol)+'<small>kg</small>'}</div><div class="l">Volumen total</div></div></div>
   <section class="stack" style="gap:8px"><h3>Últimos entrenos</h3>${H.length?`<div class="list">${H.slice(-8).reverse().map(r=>{const s=recStats(r);return `<div class="item"><div class="grow"><div class="name">${esc(r.name)}</div><div class="muted num" style="font-size:13px">${fmtDate(r.date)} · ${s.sets} series · ${fmtNum(s.vol)} kg</div></div><button class="btn ghost sm" data-a="copy-friend" data-v="${esc(r.id)}">Hacerlo yo</button></div>`}).join('')}</div>`:`<p class="muted" style="margin:0">Aún no ha guardado ningún entreno.</p>`}</section>
   <button class="btn primary block" data-a="share-pick" data-v="${f.id}">${I.send} Enviarle uno de mis entrenos</button>
+  ${f.is_admin?'':`<div class="row" style="gap:8px"><button class="btn ghost block" data-a="fr-report" data-v="${f.id}">Denunciar</button><button class="btn ghost block" data-a="fr-block" data-v="${f.id}">Bloquear</button></div>`}
   ${f.is_admin||isAdmin()?'':`<button class="btn danger block" data-a="fr-remove" data-v="${f.id}">Eliminar de mis amigos</button>`}</div>`;
 }
 async function openFriend(id){
@@ -1252,19 +1276,27 @@ async function invite(){
 }
 
 /* Mi perfil */
-function vMe(){const p=A.profile;
+function vMeGuest(){return `<div class="stack"><h1>Mi perfil</h1>
+  <section class="card stack"><h3>Estás usando Forja sin cuenta</h3><p class="muted" style="margin:0">Tus entrenos se guardan solo en este móvil. Si lo pierdes o desinstalas la app, se pierden. Crea una cuenta para guardarlos y verlos en cualquier dispositivo, y para usar amigos.</p>
+  <button class="btn primary block" data-a="guest-signup">Crear cuenta o entrar</button></section>
+  <a class="btn ghost block" href="https://marthe-apps-legal.pages.dev/forja/" target="_blank" rel="noopener">Política de privacidad</a>
+  <a class="btn ghost block" href="mailto:marthe_marthe@hotmail.it">Contacto y quejas</a></div>`}
+function vMe(){if(!A.user)return vMeGuest();const p=A.profile;
   return `<div class="stack"><h1>Mi perfil</h1>
   <div class="card row"><span class="avatar lg">${esc(initials(p))}</span><div style="min-width:0"><h3>${esc(p.full_name)}</h3><div class="muted">@${esc(p.nickname)} · ${esc(p.city)}</div><div class="muted" style="font-size:13px;word-break:break-all">${esc(p.email)}</div>${isAdmin()?'<span class="pill" style="margin-top:6px">Administrador</span>':''}</div></div>
   ${isAdmin()?`<button class="btn primary block" data-a="tab" data-v="admin">${I.shield} Panel de administración</button>`:''}
   <section class="card stack"><h3>Mis datos</h3>${vProfileForm(true)}</section>
   <button class="btn ghost block" data-a="invite">${I.send} Invitar a alguien a Forja</button>
   <button class="btn ghost block" data-a="auth-change-pass">Cambiar mi contraseña</button>
-  <button class="btn danger block" data-a="logout">Cerrar sesión</button></div>`}
+  <a class="btn ghost block" href="https://marthe-apps-legal.pages.dev/forja/" target="_blank" rel="noopener">Política de privacidad</a>
+  <a class="btn ghost block" href="mailto:marthe_marthe@hotmail.it">Contacto y quejas</a>
+  <button class="btn danger block" data-a="logout">Cerrar sesión</button>
+  <button class="linkbtn" style="align-self:center;color:var(--bad,#c92a2a)" data-a="delete-account">Eliminar mi cuenta</button></div>`}
 
 /* Administración */
 async function loadAdmin(){
-  try{const [st,us]=await Promise.all([sb.rpc('admin_stats'),sb.rpc('admin_users')]);
-    if(st.error)throw st.error;if(us.error)throw us.error;ADM.stats=st.data;ADM.users=us.data;softRender()}catch(e){toast(errMsg(e))}
+  try{const [st,us,rp]=await Promise.all([sb.rpc('admin_stats'),sb.rpc('admin_users'),sb.rpc('admin_reports')]);
+    if(st.error)throw st.error;if(us.error)throw us.error;ADM.stats=st.data;ADM.users=us.data;ADM.reports=rp.error?[]:(rp.data||[]);softRender()}catch(e){toast(errMsg(e))}
 }
 function vAdmin(){
   if(!isAdmin()){view='me';return vMe()}
@@ -1280,6 +1312,7 @@ function vAdmin(){
   <section class="card stack" style="gap:10px"><h3>Sexo</h3>${Object.entries(sx).sort((a,b)=>b[1]-a[1]).map(([k,n])=>`<div class="hbar"><span>${SEX[k]||'Sin completar'}</span><span class="track"><i style="width:${n/sxMax*100}%"></i></span><span class="n">${n}</span></div>`).join('')}</section>
   ${[['Experiencia',s.level,LEVEL],['Objetivo',s.goal,GOAL],['Actividad diaria',s.activity,ACTIVITY]].map(([t,o,lab])=>{o=o||{};const mx=Math.max(1,...Object.values(o));return `<section class="card stack" style="gap:10px"><h3>${t}</h3>${Object.entries(o).sort((a,b)=>b[1]-a[1]).map(([k,n])=>`<div class="hbar"><span>${lab[k]?short(lab[k]):'Sin completar'}</span><span class="track"><i style="width:${n/mx*100}%"></i></span><span class="n">${n}</span></div>`).join('')}${t==='Experiencia'&&s.avg_gym_days!=null?`<p class="muted" style="margin:0;font-size:13px">Media: ${s.avg_gym_days} días de gimnasio a la semana.</p>`:''}</section>`}).join('')}
   <section class="card stack" style="gap:10px"><h3>Ciudades</h3>${cities.length?cities.map(c=>`<div class="hbar"><span>${esc(c.city)}</span><span class="track"><i style="width:${c.n/cMax*100}%"></i></span><span class="n">${c.n}</span></div>`).join(''):'<p class="muted" style="margin:0">Aún no hay datos.</p>'}</section>
+  ${ADM.reports.length?`<section class="stack" style="gap:8px"><h3>Denuncias (${ADM.reports.filter(r=>!r.resolved).length} pendientes)</h3><div class="list">${ADM.reports.map(r=>`<div class="item" style="align-items:flex-start;${r.resolved?'opacity:.55':''}"><div class="grow"><div class="name">${esc(r.reported_nick||r.reported_email)} <span class="muted" style="font-size:12px">(${esc(r.reported_email)})</span></div><div style="font-size:14px">${esc(r.reason)}</div>${r.shared_message?`<div class="muted" style="font-size:13px">Mensaje: “${esc(r.shared_message)}”</div>`:''}<div class="muted" style="font-size:12px">Denuncia de ${esc(r.reporter_nick||r.reporter_email)} · ${fmtDate(r.created_at)}</div></div>${r.resolved?'<span class="pill">Cerrada</span>':`<button class="btn ghost sm" data-a="adm-report-done" data-v="${r.id}">Cerrar</button>`}</div>`).join('')}</div></section>`:''}
   <section class="stack" style="gap:8px"><div class="row between"><h3>Usuarios (${ADM.users.length})</h3>${s.blocked?`<span class="pill bad">${s.blocked} bloqueados</span>`:''}</div>
     <input class="search" id="admQ" data-adm-q placeholder="Buscar por nombre, nick, correo o ciudad" value="${esc(ADM.q)}" autocomplete="off">
     <div class="list">${users.map(u=>`<div class="item admin-row" style="align-items:flex-start"><div class="grow"><div class="name">${esc(u.full_name||'Perfil sin completar')} ${u.role==='admin'?'<span class="pill">Admin</span>':''} ${u.blocked?'<span class="pill bad">Bloqueado</span>':''}</div>
@@ -1353,6 +1386,10 @@ document.addEventListener('click',async e=>{
     case 'resend-code':{const left=Math.ceil((A.resendAt-Date.now())/1000);if(left>0)return toast(`Espera ${left} s para pedir otro código`);
       const {error}=await otp(A.email);if(error)return toast(errMsg(error));A.resendAt=Date.now()+60000;toast('Te hemos enviado otro código');break}
     case 'code-anyway':{const {error}=await otp(A.email);if(error)return toast(errMsg(error));A.other=true;A.resendAt=Date.now()+60000;A.mode='code-verify';render();setTimeout(()=>$('#cvCode')?.focus(),50);break}
+    case 'guest-start':A.guest=true;try{localStorage.setItem('forja.guest','1')}catch(x){}onSession(null);break;
+    case 'guest-signup':A.guest=false;try{localStorage.removeItem('forja.guest')}catch(x){}A.mode='login';render();window.scrollTo(0,0);break;
+    case 'guest-notice-off':try{localStorage.setItem('forja.guestnotice','1')}catch(x){}render();break;
+    case 'delete-account':confirmBox('¿Eliminar tu cuenta?','Se borran tu cuenta, tus entrenos guardados en ella, tus amigos y tus datos del perfil. No se puede deshacer. Los entrenos guardados solo en este dispositivo no se borran.','Continuar',()=>confirmBox('Última confirmación','¿Seguro que quieres eliminar tu cuenta y todos sus datos para siempre?','Sí, eliminar',deleteAccount));break;
     case 'logout':confirmBox('¿Cerrar sesión?','Tus entrenos están guardados en tu cuenta. Podrás volver a entrar con tu correo y contraseña.','Cerrar sesión',logout,false);break;
     case 'pass-cancel':try{localStorage.removeItem('forja.needpass')}catch(x){}A.needPass=false;render();break;
     case 'auth-change-pass':try{localStorage.setItem('forja.needpass',A.user.id)}catch(x){}A.needPass=true;render();window.scrollTo(0,0);break;
@@ -1364,9 +1401,15 @@ document.addEventListener('click',async e=>{
     case 'fr-remove':confirmBox('¿Eliminar de tus amigos?','Dejaréis de ver vuestro progreso y de poder enviaros entrenos.','Eliminar',async()=>{await sb.from('friendships').delete().or(`and(requester.eq.${A.user.id},addressee.eq.${v}),and(requester.eq.${v},addressee.eq.${A.user.id})`);F.friend=null;view='friends';await refreshSocial();render()});break;
     case 'fr-open':openFriend(v);break;
     case 'copy-friend':{const r=F.friend?.workouts?.find(x=>x.id===v);if(r)startSession(r.name+' · de '+F.friend.nickname,recItems(r));break}
-    case 'share-rec':{const r=S.history.find(x=>x.id===v);if(!r)return;if(!F.friends.length)await refreshSocial();shareSheet(r,b.dataset.to);break}
+    case 'share-rec':{if(!A.user){toast('Crea una cuenta para enviar entrenos a tus amigos');break}const r=S.history.find(x=>x.id===v);if(!r)return;if(!F.friends.length)await refreshSocial();shareSheet(r,b.dataset.to);break}
     case 'share-pick':pickRecSheet(v);break;
     case 'inbox-start':{const x=F.inbox.find(i=>i.id===v);if(!x)return;sb.from('shared_workouts').update({seen:true}).eq('id',v).then(()=>refreshSocial());x.seen=true;startSession(x.name+' · de '+(x.from_nick||'un amigo'),(x.items||[]).filter(it=>EXI[it.exId]));break}
+    case 'fr-block':{const f=F.friends.find(x=>x.id===v)||(F.friend&&F.friend.id===v?F.friend:null);const nm=f?.nickname||'esta persona';
+      confirmBox('¿Bloquear a '+nm+'?','Dejará de ser tu amigo, se borrarán los entrenos que os habéis enviado y no podrá volver a escribirte ni mandarte solicitudes. Puedes desbloquearla cuando quieras.','Bloquear',async()=>{try{const {error}=await sb.rpc('bloquear_usuario',{p_user:v});if(error)throw error;F.friend=null;view='friends';await refreshSocial();render();toast('Usuario bloqueado.')}catch(x){toast(errMsg(x))}});break}
+    case 'fr-unblock':{try{const {error}=await sb.rpc('desbloquear_usuario',{p_user:v});if(error)throw error;await refreshSocial();render();toast('Usuario desbloqueado.')}catch(x){toast(errMsg(x))}break}
+    case 'fr-report':reportBox(v,null);break;
+    case 'inbox-report':{const x=F.inbox.find(i=>i.id===v);if(x)reportBox(x.from_user,x.id);break}
+    case 'adm-report-done':{const {error}=await sb.rpc('admin_resolve_report',{p_id:v});if(error)throw error;await loadAdmin();break}
     case 'inbox-del':{const {error}=await sb.from('shared_workouts').delete().eq('id',v);if(error)throw error;await refreshSocial();render();break}
     case 'adm-block':{const u=ADM.users.find(x=>x.id===v);if(!u)return;
       confirmBox(u.blocked?'¿Desbloquear esta cuenta?':'¿Bloquear esta cuenta?',u.blocked?`${u.email} podrá volver a usar Forja.`:`${u.email} no podrá usar Forja hasta que la desbloquees. Sus datos se conservan.`,u.blocked?'Desbloquear':'Bloquear',async()=>{const {error}=await sb.from('profiles').update({blocked:!u.blocked}).eq('id',v);if(error)return toast(errMsg(error));toast(u.blocked?'Cuenta desbloqueada':'Cuenta bloqueada');loadAdmin()},!u.blocked);break}
@@ -1465,6 +1508,7 @@ const getPlan=()=>{const p=A.profile?.plan;return p&&p.days?p:{days:{}}};
 const dayMuscles=d=>(d.muscles||[]).map(m=>MNAME[m]).join(' · ')||'Entreno';
 async function savePlan(plan){
   A.profile.plan=plan;S.profile=A.profile;save();
+  if(!A.user)return toast('Plan guardado en este móvil');
   if(!canSync())return toast('Guardado en este dispositivo. Se subirá cuando tengas conexión.');
   const {error}=await sb.from('profiles').update({plan}).eq('id',A.user.id);
   if(error)toast(errMsg(error));else toast('Plan guardado');
